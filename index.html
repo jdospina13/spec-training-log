@@ -55,6 +55,11 @@ summary::after{content:" \25BE"}
 .seg button{flex:1;padding:8px 4px}
 .seg button[aria-pressed=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}
 .total{font-size:32px;font-weight:700;display:block}
+.stepper{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.stepper span{flex:1;text-align:center}
+.stepper button{width:56px}
+.stepper button:disabled{opacity:.35}
+svg text.weekend{fill:var(--fg);font-weight:800}
 svg.chart{width:100%;height:auto;display:block;margin-top:8px}
 svg text{fill:var(--muted);font-size:11px}
 .empty{color:var(--muted);padding:24px 0;text-align:center}

@@ -348,13 +348,14 @@ function renderData() {
 }
 
 // ---- Graph ----
-const view_ = { period: "week", metric: "count", unit: "mi", match: "any", tags: new Set() };
+const view_ = { period: "week", metric: "count", unit: "mi", match: "any", tags: new Set(), span: { day: 7, week: 12, month: 12 } };
+const LIMITS = { day: [7, 14], week: [3, 12], month: [3, 12] };
 const METERS = { mi: 1609.344, km: 1000, yd: 0.9144, m: 1 };
 const iso = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 function startOf(date, period) {
   const d = new Date(date + "T00:00");
   if (period === "month") d.setDate(1);
-  else d.setDate(d.getDate() - (d.getDay() + 6) % 7); // weeks start Monday
+  else if (period === "week") d.setDate(d.getDate() - (d.getDay() + 6) % 7); // weeks start Monday
   return d;
 }
 function valueOf(a) {
@@ -374,14 +375,18 @@ function matches(a) {
   return view_.match === "all" ? wanted.every(id => has.has(id)) : wanted.some(id => has.has(id));
 }
 function buckets() {
-  const list = [], now = startOf(iso(new Date()), view_.period);
-  for (let i = 11; i >= 0; i--) {
-    const d = new Date(now);
-    if (view_.period === "week") d.setDate(d.getDate() - 7 * i); else d.setMonth(d.getMonth() - i);
+  const period = view_.period, count = view_.span[period], list = [];
+  const end = startOf(iso(new Date()), period);
+  // Days run up to this week's Sunday, so 7 or 14 days always start on a Monday
+  if (period === "day") end.setDate(end.getDate() + (7 - end.getDay()) % 7);
+  for (let i = count - 1; i >= 0; i--) {
+    const d = new Date(end);
+    if (period === "month") d.setMonth(d.getMonth() - i);
+    else d.setDate(d.getDate() - i * (period === "week" ? 7 : 1));
     list.push({ start: d, key: iso(d), total: 0 });
   }
   for (const a of db.activities.filter(matches)) {
-    const b = list.find(x => x.key === iso(startOf(a.date, view_.period)));
+    const b = list.find(x => x.key === iso(startOf(a.date, period)));
     if (b) b.total += valueOf(a);
   }
   return list;
@@ -396,6 +401,13 @@ function renderGraph() {
       onclick: () => { view_[key] = value; show("graph"); } }, label));
     return row;
   };
+  const stepper = () => {
+    const p = view_.period, [min, max] = LIMITS[p], n = view_.span[p];
+    const step = (text, by, name) => el("button", { type: "button", ariaLabel: name, disabled: n + by < min || n + by > max,
+      onclick: () => { view_.span[p] = n + by; show("graph"); } }, text);
+    return el("div", { className: "stepper" }, step("\u2212", -1, "Show fewer"),
+      el("span", {}, "Showing " + n + " " + p + "s"), step("+", 1, "Show more"));
+  };
   const label = () => view_.tags.size ? "Tags (" + view_.tags.size + " selected)" : "Tags (all activities)";
   const menu = tagMenu(label(), view_.tags, (id, checked) => {
     checked ? view_.tags.add(id) : view_.tags.delete(id);
@@ -406,7 +418,8 @@ function renderGraph() {
   const draw = () => result.replaceChildren(...chart(buckets()));
   view.append(el("h1", {}, "Graph"), menu,
     seg("match", [["any", "Any checked tag"], ["all", "All checked tags"]]),
-    seg("period", [["week", "By week"], ["month", "By month"]]),
+    seg("period", [["day", "By day"], ["week", "By week"], ["month", "By month"]]),
+    stepper(),
     seg("metric", [["count", "Count"], ["time", "Time"], ["distance", "Distance"]]));
   if (view_.metric === "distance") view.append(seg("unit", Object.keys(METERS).map(u => [u, u])));
   view.append(result);
@@ -425,15 +438,22 @@ function chart(data) {
   const pow = 10 ** Math.floor(Math.log10(max || 1));
   let top = [1, 2, 4, 5, 10].map(m => m * pow).find(v => v >= max) || 1;
   if (view_.metric === "count") top = Math.max(2, Math.ceil(max / 2) * 2);
-  const x = i => 10 + i * 28, y = v => 180 - v / top * 165;
-  const svg = node("svg", { viewBox: "0 0 370 205", class: "chart", role: "img", "aria-label": "Totals for the last 12 " + view_.period + "s" });
+  const n = data.length, gap = 296 / (n - 1);
+  const x = i => 18 + i * gap, y = v => 180 - v / top * 165;
+  const svg = node("svg", { viewBox: "0 0 370 205", class: "chart", role: "img", "aria-label": "Totals for " + n + " " + view_.period + "s" });
   for (const v of [0, top / 2, top]) svg.append(
     node("line", { x1: 0, x2: 326, y1: y(v), y2: y(v), stroke: "var(--line)" }),
     node("text", { x: 332, y: y(v) + 4 }, +v.toFixed(2) + (view_.metric === "time" ? " h" : "")));
-  const points = data.map((b, i) => x(i) + "," + y(b.total)).join(" ");
-  svg.append(node("polygon", { points: x(0) + ",180 " + points + " " + x(11) + ",180", fill: "var(--accent)", opacity: .25 }),
+  // Days still to come have no point, unless something is already logged on them
+  const today = iso(new Date());
+  let last = n - 1;
+  while (last > 0 && data[last].key > today && !data[last].total) last--;
+  const points = data.slice(0, last + 1).map((b, i) => x(i) + "," + y(b.total)).join(" ");
+  svg.append(node("polygon", { points: x(0) + ",180 " + points + " " + x(last) + ",180", fill: "var(--accent)", opacity: .25 }),
     node("polyline", { points, fill: "none", stroke: "var(--accent)", "stroke-width": 2.5 }));
-  const name = b => view_.period === "week"
+  const name = b => view_.period === "day"
+    ? b.start.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })
+    : view_.period === "week"
     ? "Week of " + b.start.toLocaleDateString("en-US", { month: "short", day: "numeric" })
     : b.start.toLocaleDateString("en-US", { month: "long", year: "numeric" });
   const title = el("span", { className: "meta" }), total = el("span", { className: "total" });
@@ -443,15 +463,21 @@ function chart(data) {
     marker.setAttribute("x1", x(i)); marker.setAttribute("x2", x(i));
   };
   svg.append(marker);
+  const every = view_.period === "day" ? 1 : Math.ceil(n / 5);
   data.forEach((b, i) => {
-    svg.append(node("circle", { cx: x(i), cy: y(b.total), r: 4, fill: "var(--card)", stroke: "var(--accent)", "stroke-width": 2.5 }));
-    if (i % 3 === 2) svg.append(node("text", { x: x(i), y: 198, "text-anchor": "middle" },
-      b.start.toLocaleDateString("en-US", view_.period === "week" ? { month: "short", day: "numeric" } : { month: "short" })));
-    const hit = node("rect", { x: x(i) - 14, y: 0, width: 28, height: 190, fill: "transparent", "data-i": i });
+    if (i <= last) svg.append(node("circle", { cx: x(i), cy: y(b.total), r: 4, fill: "var(--card)", stroke: "var(--accent)", "stroke-width": 2.5 }));
+    if ((n - 1 - i) % every === 0) {
+      const day = view_.period === "day", weekend = day && b.start.getDay() % 6 === 0;
+      svg.append(node("text", { x: x(i), y: 198, "text-anchor": "middle", class: weekend ? "weekend" : "", style: n > 10 && day ? "font-size:9.5px" : "" },
+        b.start.toLocaleDateString("en-US", day ? { weekday: "short" }
+          : view_.period === "week" ? { month: "short", day: "numeric" } : { month: "short" })));
+    }
+    if (i > last) return;
+    const hit = node("rect", { x: x(i) - gap / 2, y: 0, width: gap, height: 190, fill: "transparent", "data-i": i });
     hit.addEventListener("click", () => pick(i));
     svg.append(hit);
   });
-  pick(11);
+  pick(last);
   return [title, total, svg];
 }
 
