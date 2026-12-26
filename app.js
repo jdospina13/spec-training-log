@@ -421,7 +421,9 @@ function renderGraph() {
     seg("period", [["day", "By day"], ["week", "By week"], ["month", "By month"]]),
     stepper(),
     seg("metric", [["count", "Count"], ["time", "Time"], ["distance", "Distance"]]));
-  if (view_.metric === "distance") view.append(seg("unit", Object.keys(METERS).map(u => [u, u])));
+  const units = seg("unit", Object.keys(METERS).map(u => [u, u]));
+  units.style.visibility = view_.metric === "distance" ? "visible" : "hidden";
+  view.append(units);
   view.append(result);
   draw();
 }
@@ -468,7 +470,7 @@ function chart(data) {
     if (i <= last) svg.append(node("circle", { cx: x(i), cy: y(b.total), r: 4, fill: "var(--card)", stroke: "var(--accent)", "stroke-width": 2.5 }));
     if ((n - 1 - i) % every === 0) {
       const day = view_.period === "day", weekend = day && b.start.getDay() % 6 === 0;
-      svg.append(node("text", { x: x(i), y: 198, "text-anchor": "middle", class: weekend ? "weekend" : "", style: n > 10 && day ? "font-size:9.5px" : "" },
+      svg.append(node("text", { x: x(i), y: 198, "text-anchor": "middle", style: (n > 10 && day ? "font-size:9.5px;" : "") + (weekend ? "fill:var(--accent);font-weight:800;text-decoration:underline" : "") },
         b.start.toLocaleDateString("en-US", day ? { weekday: "short" }
           : view_.period === "week" ? { month: "short", day: "numeric" } : { month: "short" })));
     }
