@@ -32,7 +32,9 @@ label.chip:has(:checked){background:var(--accent);color:var(--on);border-color:v
 label.chip input{position:absolute;opacity:0;width:1px;min-height:0}
 label.chip:has(:focus-visible){outline:2px solid var(--fg)}
 .field{display:block;margin-bottom:12px;font-size:14px;color:var(--muted)}
-.field input,.field select{display:block;width:100%;margin-top:4px;color:var(--fg);font-size:16px}
+textarea{font:inherit;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:8px 12px;resize:vertical}
+.note{white-space:pre-line;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;margin-top:4px}
+.field textarea,.field input,.field select{display:block;width:100%;margin-top:4px;color:var(--fg);font-size:16px}
 .row{display:flex;gap:8px;align-items:flex-end;margin-bottom:8px}
 .row>*{flex:1;min-width:0}
 .row .field{margin:0}
@@ -61,7 +63,7 @@ svg text{fill:var(--muted);font-size:11px}
 <body>
 <header><img src="icon-192.png" alt="">spec-training-log</header>
 <main id="view"></main>
-<nav><button data-tab="log">Activities</button><button data-tab="tags">Tags</button><button data-tab="graph">Graph</button></nav>
+<nav><button data-tab="log">Activities</button><button data-tab="tags">Tags</button><button data-tab="graph">Graph</button><button data-tab="data">Data</button></nav>
 <script src="app.js"></script>
 </body>
 </html>

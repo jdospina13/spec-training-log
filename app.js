@@ -54,7 +54,7 @@ function show(name) {
   document.querySelectorAll("nav button").forEach(b =>
     b.setAttribute("aria-current", b.dataset.tab === name ? "page" : "false"));
   view.replaceChildren();
-  ({ log: renderLog, tags: renderTags, graph: renderGraph })[name]();
+  ({ log: renderLog, tags: renderTags, graph: renderGraph, data: renderData })[name]();
   scrollTo(0, 0);
 }
 
@@ -79,7 +79,8 @@ function renderLog() {
     const card = el("button", { className: "card", onclick: () => renderForm(a) },
       el("b", {}, a.name),
       el("span", { className: "meta" }, d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + (a.time ? ", " + a.time : "")),
-      el("span", { className: "meta" }, stats), chipsBox);
+      el("span", { className: "meta" }, stats),
+      a.description ? el("span", { className: "note" }, a.description) : null, chipsBox);
     const on = new Set(tagsOf(a.id).map(x => x.id));
     const menu = tagMenu("Tags", on, (id, checked) => {
       db.activityTags = db.activityTags.filter(l => !(l.activityId === a.id && l.tagId === id));
@@ -136,6 +137,7 @@ function renderForm(a) {
       field("Date", input("date", "date", a ? a.date : today, { required: true })),
       field("Start time", input("time", "time", a ? a.time : p(now.getHours()) + ":" + p(now.getMinutes()), { required: true }))),
     field("Activity name", input("name", "text", a ? a.name : "", { required: true })),
+    field("Description (notes)", el("textarea", { name: "description", rows: 3, value: a?.description || "" })),
     el("h2", {}, "Duration"),
     el("div", { className: "row" },
       field("Hours", part("h", Math.floor(d / 3600))),
@@ -166,7 +168,8 @@ function renderForm(a) {
     if (!duration) return alert("Enter a duration.");
     const opt = n => Number(f[n].value) || 0; // blank means zero
     const rec = { id: a ? a.id : uid(), date: f.date.value, time: f.time.value,
-      name: form.querySelector("input[name=name]").value.trim(), duration,
+      name: form.querySelector("input[name=name]").value.trim(),
+      description: f.description.value.trim(), duration,
       distance: opt("distance"), distanceUnit: f.distanceUnit.value,
       distance2: opt("distance2"), distance2Unit: f.distance2Unit.value,
       elevation: opt("elevation"), elevationUnit: f.elevationUnit.value };
@@ -203,24 +206,145 @@ function renderTags() {
         save(); show("tags");
       } }, "Delete")));
   }
+}
 
-  const file = input("file", "file", "", { accept: ".json,application/json", hidden: true });
-  file.onchange = async () => {
+// ---- Data: CSV bulk upload and backup ----
+const COLS = ["date", "time", "name", "description", "duration", "distance", "distance_unit",
+  "distance2", "distance2_unit", "elevation", "elevation_unit", "tags"];
+const SAMPLE = "Sample data";
+
+function parseCSV(text) {
+  const rows = [[]];
+  let cell = "", quoted = false;
+  text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') cell += c;
+      else if (text[i + 1] === '"') { cell += '"'; i++; }
+      else quoted = false;
+    } else if (c === '"' && !cell) quoted = true;
+    else if (c === ",") { rows.at(-1).push(cell); cell = ""; }
+    else if (c === "\n") { rows.at(-1).push(cell); cell = ""; rows.push([]); }
+    else if (c !== "\r") cell += c;
+  }
+  rows.at(-1).push(cell);
+  return rows.filter(r => r.some(v => v.trim()));
+}
+
+function readRow(r) {
+  const bad = why => { throw new Error(why); };
+  const p = n => String(n).padStart(2, "0");
+  let m, y, mo, day;
+  if ((m = r.date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) [, y, mo, day] = m;
+  else if ((m = r.date.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/))) [, mo, day, y] = m;
+  else bad("date should look like 2026-12-26 or 12/26/2026");
+  const check = new Date(+y, mo - 1, +day);
+  if (check.getMonth() !== mo - 1 || check.getDate() !== +day) bad("that date does not exist");
+
+  m = r.time.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]m)?$/i) || bad("time should look like 07:30 or 7:30 AM");
+  let hour = +m[1];
+  if (m[3]) { if (hour < 1 || hour > 12) bad("check the time"); hour = hour % 12 + (/p/i.test(m[3]) ? 12 : 0); }
+  if (hour > 23 || +m[2] > 59) bad("check the time");
+  const time = p(hour) + ":" + m[2];
+
+  if (!r.name) bad("name is missing");
+  const parts = r.duration.split(":").map(Number);
+  if (!r.duration || parts.length > 3 || parts.some(n => !(n >= 0))) bad("duration should be h:mm:ss, or minutes");
+  const duration = Math.round(parts.length === 1 ? parts[0] * 60
+    : parts.length === 2 ? parts[0] * 60 + parts[1] : parts[0] * 3600 + parts[1] * 60 + parts[2]);
+  if (!duration) bad("duration is zero");
+
+  const num = key => { const n = Number((r[key] || "0").replace(/,/g, "")); return n >= 0 && isFinite(n) ? n : bad(key + " should be a number"); };
+  const unit = (key, options) => {
+    const u = (r[key] || options[0]).toLowerCase();
+    return options.includes(u) ? u : bad(key + " should be " + options.join(" or "));
+  };
+  return {
+    activity: { id: uid(), date: y + "-" + p(mo) + "-" + p(day), time, name: r.name, description: r.description, duration,
+      distance: num("distance"), distanceUnit: unit("distance_unit", ["mi", "km"]),
+      distance2: num("distance2"), distance2Unit: unit("distance2_unit", ["yd", "m"]),
+      elevation: num("elevation"), elevationUnit: unit("elevation_unit", ["ft", "m"]) },
+    tags: r.tags.split(";").map(s => s.trim()).filter(Boolean)
+  };
+}
+
+// Adds rows to what is already there. Any bad row stops the whole import.
+function importCSV(text) {
+  const [head = [], ...rows] = parseCSV(text);
+  const names = head.map(h => h.trim().toLowerCase());
+  const missing = ["date", "time", "name", "duration"].filter(c => !names.includes(c));
+  if (missing.length) return alert("Nothing imported. Missing columns: " + missing.join(", "));
+  const read = [], errors = [];
+  rows.forEach((cells, i) => {
+    const r = Object.fromEntries(COLS.map(c => [c, (cells[names.indexOf(c)] ?? "").trim()]));
+    try { read.push(readRow(r)); } catch (e) { errors.push("Row " + (i + 2) + ": " + e.message); }
+  });
+  if (errors.length) return alert("Nothing imported.\n" + errors.slice(0, 5).join("\n"));
+  const same = a => [a.date, a.time, a.name].join("|").toLowerCase();
+  const seen = new Set(db.activities.map(same));
+  const fresh = read.filter(x => !seen.has(same(x.activity)) && seen.add(same(x.activity)));
+  const skipped = read.length - fresh.length;
+  if (!fresh.length) return alert(`Nothing to add. ${skipped} activities are already in the app.`);
+  if (!confirm(`Add ${fresh.length} activities? ${skipped} duplicates will be skipped.`)) return;
+  const before = JSON.stringify(db);
+  for (const { activity, tags } of fresh) {
+    db.activities.push(activity);
+    for (const tagId of new Set(tags.map(n => findOrAddTag(n).id))) db.activityTags.push({ activityId: activity.id, tagId });
+  }
+  if (save()) show("log"); else db = JSON.parse(before);
+}
+
+function toCSV() {
+  const q = v => /[",\r\n]/.test(v) ? '"' + String(v).replace(/"/g, '""') + '"' : v;
+  const rows = db.activities.map(a => [a.date, a.time, a.name, a.description || "",
+    [Math.floor(a.duration / 3600), Math.floor(a.duration % 3600 / 60), a.duration % 60].map(n => String(n).padStart(2, "0")).join(":"),
+    a.distance || 0, a.distanceUnit, a.distance2 || 0, a.distance2Unit, a.elevation || 0, a.elevationUnit,
+    tagsOf(a.id).map(t => t.name).join("; ")]);
+  return [COLS, ...rows].map(r => r.map(q).join(",")).join("\n");
+}
+
+function download(name, type, text) {
+  const link = el("a", { download: name, href: URL.createObjectURL(new Blob([text], { type })) });
+  document.body.append(link); link.click(); link.remove();
+}
+
+function picker(accept, use) {
+  const file = input("file", "file", "", { accept, hidden: true });
+  file.onchange = async () => { if (file.files[0]) await use(await file.files[0].text()); file.value = ""; };
+  return file;
+}
+
+function renderData() {
+  const csv = picker(".csv,text/csv,text/comma-separated-values", importCSV);
+  const json = picker(".json,application/json", text => {
     try {
-      const d = JSON.parse(await file.files[0].text());
+      const d = JSON.parse(text);
       if (!valid(d)) throw 0;
       if (!confirm(`Replace everything with this backup (${d.activities.length} activities)?`)) return;
       db = d; locked = false; save(); show("log");
     } catch (e) { alert("That is not a spec-training-log backup."); }
-  };
-  view.append(el("h2", {}, "Backup"),
+  });
+  const sample = db.tags.find(t => t.name === SAMPLE);
+  const sampleIds = new Set(sample ? db.activityTags.filter(l => l.tagId === sample.id).map(l => l.activityId) : []);
+  view.append(el("h1", {}, "Data"),
+    el("p", {}, db.activities.length + " activities saved on this phone."),
+    el("h2", {}, "Bulk upload (adds to your data)"),
     el("div", { className: "row" },
-      el("button", { onclick: () => {
-        const link = el("a", { download: "spec-training-log-backup.json",
-          href: URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], { type: "application/json" })) });
-        document.body.append(link); link.click(); link.remove();
-      } }, "Download backup"),
-      el("button", { onclick: () => file.click() }, "Restore")), file);
+      el("button", { onclick: () => csv.click() }, "Upload CSV"),
+      el("button", { onclick: () => download("spec-training-log.csv", "text/csv", toCSV()) }, "Download CSV")), csv,
+    el("h2", {}, "Backup (restore replaces your data)"),
+    el("div", { className: "row" },
+      el("button", { onclick: () => download("spec-training-log-backup.json", "application/json", JSON.stringify(db, null, 1)) }, "Download backup"),
+      el("button", { onclick: () => json.click() }, "Restore")), json,
+    sample && el("button", { className: "danger", style: "width:100%;margin-top:16px", onclick: () => {
+      if (!confirm(`Delete ${sampleIds.size} activities tagged "${SAMPLE}"? Your other activities stay.`)) return;
+      db.activities = db.activities.filter(a => !sampleIds.has(a.id));
+      db.activityTags = db.activityTags.filter(l => !sampleIds.has(l.activityId) && l.tagId !== sample.id);
+      // drop tags that only the samples used
+      db.tags = db.tags.filter(t => t.id !== sample.id && (!t.name.startsWith("Sample") || db.activityTags.some(l => l.tagId === t.id)));
+      save(); show("data");
+    } }, "Remove sample data"));
 }
 
 // ---- Graph ----
